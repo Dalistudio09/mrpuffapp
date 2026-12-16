@@ -3,8 +3,9 @@ import { Link } from "@tanstack/react-router";
 import { Minus, Plus, Search, ShoppingBag, X } from "lucide-react";
 import { Button, buttonClass, fieldClass } from "@/components/button";
 import { DeviceArt } from "@/components/device-art";
+import { PriceTag } from "@/components/price-tag";
 import { cn } from "@/lib/cn";
-import { cartCount, cartTotal, useCart, type CartLine } from "@/lib/cart-store";
+import { cartCount, cartListTotal, cartTotal, useCart, type CartLine } from "@/lib/cart-store";
 import { lineKey } from "@/lib/flavors";
 import { formatPrice } from "@/lib/format";
 import { placeOrder } from "@/lib/shop.functions";
@@ -91,7 +92,6 @@ export function Storefront({
   products,
 }: {
   products: Product[];
-  whatsappPhone?: string;
 }) {
   const ready = useCartReady();
   const items = useCart((state) => state.items);
@@ -115,7 +115,7 @@ export function Storefront({
       {ready && count > 0 && !cartOpen ? (
         <div className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white p-3 md:hidden">
           <button type="button" className={cn(buttonClass.primary, "w-full")} onClick={() => setCartOpen(true)}>
-            Корзина · {count} · {formatPrice(total)}
+            Корзина · {count} · <PriceTag price={cartListTotal(ready ? items : [])} salePrice={total} />
           </button>
         </div>
       ) : null}
@@ -135,7 +135,7 @@ function Header({ count, onCart }: { count: number; onCart: () => void }) {
     <header className="sticky top-0 z-40 border-b border-line bg-white">
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5">
         <a href="#catalog" className="flex min-w-0 items-center gap-2 text-ink">
-          <img src="/brand/mark.png" alt="" className="h-10 w-auto shrink-0 sm:h-11" />
+          <img src="/brand/mark.png" alt="" className="h-10 w-10 shrink-0 rounded-full object-cover sm:h-11 sm:w-11" />
           <span className="truncate font-display text-2xl leading-none tracking-tight sm:text-[1.65rem]">Mr.Puff</span>
         </a>
         <div className="flex items-center gap-2">
@@ -158,6 +158,7 @@ type LineGroup = {
   brand: string;
   model: string;
   price: number;
+  salePrice: number;
   imageUrl: string | null;
   items: Product[];
 };
@@ -175,6 +176,7 @@ function groupLines(products: Product[]): LineGroup[] {
     brand: items[0]?.brand ?? "",
     model: items[0]?.model ?? "",
     price: items[0]?.price ?? 0,
+    salePrice: items[0]?.salePrice ?? items[0]?.price ?? 0,
     imageUrl: items[0]?.imageUrl ?? null,
     items,
   }));
@@ -301,7 +303,9 @@ function LineCard({ line, onOpen }: { line: LineGroup; onOpen: () => void }) {
         </div>
         <p className="mt-2 truncate text-xs font-medium tracking-widest text-mist uppercase">{line.brand}</p>
         <h3 className="mt-1 text-sm font-medium text-ink sm:text-base">{line.model}</h3>
-        <p className="mt-1 text-sm font-medium tabular-nums text-ink">{formatPrice(line.price)}</p>
+        <p className="mt-1 text-sm font-medium text-ink">
+          <PriceTag price={line.price} salePrice={line.salePrice} />
+        </p>
       </button>
       <Button className="mt-3 h-10 w-full" onClick={onOpen}>
         Выбрать
@@ -376,7 +380,7 @@ function LinePicker({
                 )}
               >
                 <span>{item.model}</span>
-                <span className="tabular-nums">{formatPrice(item.price)}</span>
+                <PriceTag price={item.price} salePrice={item.salePrice} />
               </button>
             ))}
           </div>
@@ -408,7 +412,13 @@ function LinePicker({
               onClose();
             }}
           >
-            В корзину{selected ? ` · ${formatPrice(selected.price)}` : ""}
+            В корзину
+            {selected ? (
+              <>
+                {" "}
+                · <PriceTag price={selected.price} salePrice={selected.salePrice} />
+              </>
+            ) : null}
           </Button>
         </div>
       </div>
@@ -435,7 +445,7 @@ function CartSheet({
   const [comment, setComment] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const [success, setSuccess] = useState<{ id: number; total: number; whatsappUrl: string } | null>(null);
+  const [success, setSuccess] = useState<{ id: number; total: number } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -460,7 +470,6 @@ function CartSheet({
     event.preventDefault();
     if (phone.replace(/\D/g, "").length !== 11 || address.trim().length < 3) return;
     setError("");
-    const popup = window.open("about:blank", "_blank");
     setPending(true);
     try {
       const result = await placeOrder({
@@ -472,15 +481,13 @@ function CartSheet({
           items: items.map((line) => ({ productId: line.productId, qty: line.qty })),
         },
       });
-      if (popup) popup.location.href = result.whatsappUrl;
-      setSuccess(result);
+      setSuccess({ id: result.id, total: result.total });
       onClear();
       setName("");
       setPhone("");
       setAddress("");
       setComment("");
     } catch (err) {
-      popup?.close();
       setError(err instanceof Error ? err.message : "Не удалось отправить заявку");
     } finally {
       setPending(false);
@@ -509,11 +516,8 @@ function CartSheet({
             <div>
               <p className="font-display text-4xl text-ink">Заявка отправлена</p>
               <p className="mt-3 text-mist">
-                Номер {success.id}. Сумма {formatPrice(success.total)}.
+                Номер {success.id}. Сумма {formatPrice(success.total)}. Администратор получил её в Telegram.
               </p>
-              <a href={success.whatsappUrl} target="_blank" rel="noreferrer" className={cn(buttonClass.primary, "mt-8")}>
-                Открыть WhatsApp
-              </a>
               <Button
                 variant="ghost"
                 className="mt-3 w-full"
@@ -551,7 +555,9 @@ function CartSheet({
                       <p className="mt-1 font-medium text-ink">{line.flavor}</p>
                       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                         <QtyControl qty={line.qty} onChange={(qty) => onQty(line.productId, qty)} />
-                        <p className="text-sm tabular-nums text-tide">{formatPrice(line.price * line.qty)}</p>
+                        <p className="text-sm text-tide">
+                          <PriceTag price={(line.listPrice ?? line.price) * line.qty} salePrice={line.price * line.qty} />
+                        </p>
                       </div>
                     </div>
                   </li>
@@ -598,12 +604,14 @@ function CartSheet({
           <div className="safe-bottom border-t border-line px-5 py-4">
             <div className="mb-3 flex items-center justify-between text-sm">
               <span className="text-mist">Сумма</span>
-              <span className="text-lg font-medium text-ink tabular-nums">{formatPrice(total)}</span>
+              <span className="text-lg font-medium text-ink">
+                <PriceTag price={cartListTotal(items)} salePrice={total} />
+              </span>
             </div>
             <button type="submit" form="order-form" className={cn(buttonClass.primary, "w-full")} disabled={pending || !canOrder}>
-              {pending ? "Отправка…" : "Оформить в WhatsApp"}
+              {pending ? "Отправка…" : "Оформить заказ"}
             </button>
-            <p className="mt-2 text-center text-sm text-mist">Оплата только наличными</p>
+            <p className="mt-2 text-center text-sm text-mist">Оплата наличными</p>
           </div>
         ) : null}
       </div>
@@ -616,10 +624,10 @@ function Footer() {
     <footer className="border-t border-line">
       <div className="mx-auto max-w-6xl px-5 py-14 pb-28">
         <div className="flex items-center gap-3">
-          <img src="/brand/mark.png" alt="" className="h-12 w-auto" />
+          <img src="/brand/mark.png" alt="" className="h-12 w-12 rounded-full object-cover" />
           <p className="font-display text-4xl text-ink">Mr.Puff</p>
         </div>
-        <p className="mt-8 text-xs text-mist">18+. Продажа несовершеннолетним запрещена.</p>
+        <p className="mt-8 text-xs text-mist">18+.</p>
         <Link to="/admin" className="mt-6 inline-flex min-h-11 items-center text-sm font-medium text-ink underline-offset-4 hover:underline">
           Админ
         </Link>

@@ -31,12 +31,29 @@ export function webAppUrl(): string {
   return url;
 }
 
-export function isTelegramAdmin(id: number): boolean {
+export function adminChatIds(): number[] {
   const extra = (process.env.TELEGRAM_ADMIN_IDS || "")
     .split(",")
     .map((item) => Number(item.trim()))
     .filter((item) => Number.isFinite(item) && item > 0);
-  return TELEGRAM_ADMIN_IDS.includes(id) || extra.includes(id);
+  return [...new Set([...TELEGRAM_ADMIN_IDS, ...extra])];
+}
+
+export function isTelegramAdmin(id: number): boolean {
+  return adminChatIds().includes(id);
+}
+
+export async function notifyAdmins(text: string): Promise<{ notified: boolean; notifyError: string | null }> {
+  const admins = adminChatIds();
+  const errors: string[] = [];
+  for (const adminId of admins) {
+    try {
+      await sendTelegram(adminId, text);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : "не отправилось");
+    }
+  }
+  return { notified: admins.length > 0 && errors.length < admins.length, notifyError: errors[0] ?? null };
 }
 
 export function verifyInitData(initData: string): TgUser {

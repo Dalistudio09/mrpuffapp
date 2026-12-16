@@ -3,7 +3,10 @@ import { deleteCookie, getCookie, getRequestIP, setCookie } from "@tanstack/reac
 import { getSql } from "@/lib/db";
 import { isWorkspacePreview } from "@/lib/env.server";
 import { isFlavorTag } from "@/lib/flavors";
-import { buildOrderMessage, whatsappHref } from "@/lib/order-text";
+import { parseDiscount, requireDiscount, saleUnitPrice, type DiscountKind } from "@/lib/discount";
+import { readCatalogDiscount, writeCatalogDiscount } from "@/lib/discounts.server";
+import { buildOrderMessage } from "@/lib/order-text";
+import { notifyAdmins } from "@/lib/telegram";
 import type { AdminState, FlavorTag, OrderItem, Product, ShopOrder, StorefrontData } from "@/lib/types";
 
 const COOKIE = "mrpuff_admin";
@@ -16,6 +19,8 @@ type ProductRow = {
   flavor: string;
   flavor_types: string;
   price: number;
+  discount_kind: string | null;
+  discount_value: number | null;
   image_url: string | null;
   active: boolean;
 };
@@ -137,15 +142,23 @@ async function issueSession(): Promise<void> {
   setCookie(COOKIE, token, cookieOptions());
 }
 
-function mapProduct(row: ProductRow): Product {
+function mapProduct(
+  row: ProductRow,
+  catalog: { kind: DiscountKind | null; value: number | null },
+): Product {
   const flavorTypes = row.flavor_types.split(",").filter(isFlavorTag);
+  const discount = parseDiscount(row.discount_kind, row.discount_value);
+  const price = Number(row.price);
   return {
     id: Number(row.id),
     brand: row.brand,
     model: row.model,
     flavor: row.flavor,
     flavorTypes,
-    price: Number(row.price),
+    price,
+    salePrice: saleUnitPrice(price, discount.kind, discount.value, catalog.kind, catalog.value),
+    discountKind: discount.kind,
+    discountValue: discount.value,
     imageUrl: row.image_url,
     active: Boolean(row.active),
   };
@@ -169,25 +182,20 @@ function parseItems(value: unknown): OrderItem[] {
 
 async function listProducts(activeOnly: boolean): Promise<Product[]> {
   const sql = await getSql();
+  const catalog = await readCatalogDiscount();
   const rows = activeOnly
     ? await sql<ProductRow>`
-        select id, brand, model, flavor, flavor_types, price, image_url, active
+        select id, brand, model, flavor, flavor_types, price, discount_kind, discount_value, image_url, active
         from products
         where active = true
         order by sort_order, id
       `
     : await sql<ProductRow>`
-        select id, brand, model, flavor, flavor_types, price, image_url, active
+        select id, brand, model, flavor, flavor_types, price, discount_kind, discount_value, image_url, active
         from products
         order by sort_order, id
       `;
-  return rows.map(mapProduct);
-}
-
-async function readWhatsapp(): Promise<string> {
-  const sql = await getSql();
-  const rows = await sql<{ value: string }>`select value from shop_settings where key = 'whatsapp_phone'`;
-  return rows[0]?.value ?? "";
+  return rows.map((row) => mapProduct(row, catalog));
 }
 
 async function listOrders(): Promise<ShopOrder[]> {
@@ -218,22 +226,24 @@ async function adminPayload(authed: boolean): Promise<AdminState> {
       passwordReady: access.passwordReady,
       previewHint: access.previewHint,
       cloudinary: cloudinaryReady(),
-      whatsappPhone: "",
+      catalogDiscountKind: null,
+      catalogDiscountValue: null,
       products: [],
       orders: [],
     };
   }
-  const [products, orders, whatsappPhone] = await Promise.all([
+  const [products, orders, catalog] = await Promise.all([
     listProducts(false),
     listOrders(),
-    readWhatsapp(),
+    readCatalogDiscount(),
   ]);
   return {
     authed: true,
     passwordReady: access.passwordReady,
     previewHint: null,
     cloudinary: cloudinaryReady(),
-    whatsappPhone,
+    catalogDiscountKind: catalog.kind,
+    catalogDiscountValue: catalog.value,
     products,
     orders,
   };
@@ -288,6 +298,8 @@ type ProductInput = {
   flavor: string;
   flavorTypes: FlavorTag[];
   price: number;
+  discountKind?: DiscountKind | null;
+  discountValue?: number | null;
   imageUrl: string | null;
   active: boolean;
 };
@@ -295,6 +307,12 @@ type ProductInput = {
 function parseProductInput(data: ProductInput): ProductInput {
   const id = data.id == null || data.id === 0 ? null : Number(data.id);
   if (id != null && (!Number.isInteger(id) || id < 1)) fail("Некорректный товар");
+  let discount: { kind: DiscountKind | null; value: number | null };
+  try {
+    discount = requireDiscount(data.discountKind, data.discountValue);
+  } catch (err) {
+    fail(err instanceof Error ? err.message : "Укажите размер скидки");
+  }
   return {
     id,
     brand: cleanText(data.brand, "бренд", 1, 40),
@@ -302,6 +320,8 @@ function parseProductInput(data: ProductInput): ProductInput {
     flavor: cleanText(data.flavor, "вкус", 1, 80),
     flavorTypes: cleanTags(data.flavorTypes),
     price: cleanPrice(data.price),
+    discountKind: discount.kind,
+    discountValue: discount.value,
     imageUrl: cleanImageUrl(data.imageUrl),
     active: Boolean(data.active),
   };
@@ -343,8 +363,7 @@ async function uploadToCloudinary(file: File): Promise<string> {
 }
 
 export const getStorefront = createServerFn({ method: "GET" }).handler(async (): Promise<StorefrontData> => {
-  const [products, whatsappPhone] = await Promise.all([listProducts(true), readWhatsapp()]);
-  return { products, whatsappPhone };
+  return { products: await listProducts(true) };
 });
 
 export const adminState = createServerFn({ method: "GET" }).handler(async (): Promise<AdminState> => {
@@ -378,17 +397,39 @@ export const saveProduct = createServerFn({ method: "POST" })
     try {
       if (data.id == null) {
         await sql.query(
-          `insert into products (brand, model, flavor, flavor_types, price, image_url, active, sort_order)
-           values ($1, $2, $3, $4, $5, $6, $7, (select coalesce(max(sort_order), 0) + 1 from products))`,
-          [data.brand, data.model, data.flavor, types, data.price, data.imageUrl, data.active],
+          `insert into products (brand, model, flavor, flavor_types, price, image_url, active, sort_order, discount_kind, discount_value)
+           values ($1, $2, $3, $4, $5, $6, $7, (select coalesce(max(sort_order), 0) + 1 from products), $8, $9)`,
+          [
+            data.brand,
+            data.model,
+            data.flavor,
+            types,
+            data.price,
+            data.imageUrl,
+            data.active,
+            data.discountKind,
+            data.discountValue,
+          ],
         );
       } else {
         const rows = await sql.query<{ id: number }>(
           `update products
-           set brand = $1, model = $2, flavor = $3, flavor_types = $4, price = $5, image_url = $6, active = $7
-           where id = $8
+           set brand = $1, model = $2, flavor = $3, flavor_types = $4, price = $5, image_url = $6, active = $7,
+               discount_kind = $8, discount_value = $9
+           where id = $10
            returning id`,
-          [data.brand, data.model, data.flavor, types, data.price, data.imageUrl, data.active, data.id],
+          [
+            data.brand,
+            data.model,
+            data.flavor,
+            types,
+            data.price,
+            data.imageUrl,
+            data.active,
+            data.discountKind,
+            data.discountValue,
+            data.id,
+          ],
         );
         if (!rows[0]) fail("Товар не найден");
       }
@@ -425,20 +466,17 @@ export const deleteProduct = createServerFn({ method: "POST" })
     return adminPayload(true);
   });
 
-export const saveWhatsapp = createServerFn({ method: "POST" })
-  .validator((data: { phone?: string }) => {
-    const phone = typeof data?.phone === "string" ? data.phone.trim() : "";
-    if (phone && !/^[0-9+\s()-]{8,20}$/.test(phone)) fail("Некорректный номер WhatsApp");
-    return { phone };
+export const saveCatalogDiscount = createServerFn({ method: "POST" })
+  .validator((data: { kind?: DiscountKind | null; value?: number | null }) => {
+    try {
+      return requireDiscount(data?.kind, data?.value);
+    } catch (err) {
+      fail(err instanceof Error ? err.message : "Укажите размер скидки");
+    }
   })
   .handler(async ({ data }) => {
     await requireAdmin();
-    const sql = await getSql();
-    await sql.query(
-      `insert into shop_settings (key, value) values ('whatsapp_phone', $1)
-       on conflict (key) do update set value = excluded.value`,
-      [data.phone],
-    );
+    await writeCatalogDiscount(data.kind, data.value);
     return adminPayload(true);
   });
 
@@ -505,8 +543,9 @@ export const placeOrder = createServerFn({ method: "POST" })
     const sql = await getSql();
     const ids = [...new Set(data.items.map((item) => item.productId))];
     const placeholders = ids.map((_, index) => `$${index + 1}`).join(", ");
+    const catalog = await readCatalogDiscount();
     const rows = await sql.query<ProductRow>(
-      `select id, brand, model, flavor, flavor_types, price, image_url, active
+      `select id, brand, model, flavor, flavor_types, price, discount_kind, discount_value, image_url, active
        from products where id in (${placeholders})`,
       ids,
     );
@@ -515,12 +554,14 @@ export const placeOrder = createServerFn({ method: "POST" })
     for (const item of data.items) {
       const row = byId.get(item.productId);
       if (!row || !row.active) fail("Некоторые позиции недоступны. Обновите каталог.");
+      const discount = parseDiscount(row.discount_kind, row.discount_value);
+      const price = saleUnitPrice(Number(row.price), discount.kind, discount.value, catalog.kind, catalog.value);
       items.push({
         productId: Number(row.id),
         brand: row.brand,
         model: row.model,
         flavor: row.flavor,
-        price: Number(row.price),
+        price,
         qty: item.qty,
       });
     }
@@ -534,14 +575,14 @@ export const placeOrder = createServerFn({ method: "POST" })
     );
     const id = Number(inserted[0]?.id);
     if (!id) fail("Не удалось сохранить заявку. Попробуйте ещё раз.");
-    const message = buildOrderMessage({
+    const message = [`Новый заказ #${id}`, buildOrderMessage({
       name: data.name,
       phone: data.phone,
       address: data.address,
       comment: data.comment,
       items,
       total,
-    });
-    const phone = "+7 707 909 80 70";
-    return { id, total, whatsappUrl: whatsappHref(phone, message) };
+    })].join("\n");
+    const notice = await notifyAdmins(message);
+    return { id, total, notified: notice.notified, notifyError: notice.notifyError };
   });

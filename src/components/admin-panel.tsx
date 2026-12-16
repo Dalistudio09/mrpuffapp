@@ -2,16 +2,17 @@ import { useMemo, useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { Button, fieldClass } from "@/components/button";
 import { DeviceArt } from "@/components/device-art";
+import { PriceTag } from "@/components/price-tag";
 import { cn } from "@/lib/cn";
-import { FLAVOR_TAGS, type AdminState, type FlavorTag, type Product } from "@/lib/types";
+import { FLAVOR_TAGS, type AdminState, type DiscountKind, type FlavorTag, type Product } from "@/lib/types";
 import { inferFlavorTags, lineKey } from "@/lib/flavors";
 import { formatPrice, formatWhen } from "@/lib/format";
 import {
   adminLogin,
   adminLogout,
   deleteProduct,
+  saveCatalogDiscount,
   saveProduct,
-  saveWhatsapp,
   setProductActive,
   uploadProductImage,
 } from "@/lib/shop.functions";
@@ -25,6 +26,8 @@ type Draft = {
   flavor: string;
   flavorTypes: FlavorTag[];
   price: string;
+  discountKind: DiscountKind | null;
+  discountValue: string;
   imageUrl: string | null;
   active: boolean;
 };
@@ -36,6 +39,8 @@ const emptyDraft = (): Draft => ({
   flavor: "",
   flavorTypes: [],
   price: "",
+  discountKind: null,
+  discountValue: "",
   imageUrl: null,
   active: true,
 });
@@ -151,7 +156,7 @@ function Dashboard({
           [
             ["products", "Товары"],
             ["orders", "Заказы"],
-            ["settings", "WhatsApp"],
+            ["settings", "Скидки"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -225,6 +230,8 @@ function Products({
             flavor: draft.flavor,
             flavorTypes: draft.flavorTypes,
             price,
+            discountKind: draft.discountKind,
+            discountValue: draft.discountKind ? Number(draft.discountValue) : null,
             imageUrl: draft.imageUrl,
             active: draft.active,
           },
@@ -319,6 +326,14 @@ function Products({
               Цена, ₸
               <input required inputMode="numeric" value={draft.price} onChange={(event) => setDraft({ ...draft, price: event.target.value.replace(/\D/g, "") })} className={fieldClass} />
             </label>
+            <div className="grid gap-2 text-sm text-mist">
+              Скидка
+              <DiscountFields
+                kind={draft.discountKind}
+                value={draft.discountValue}
+                onChange={(discountKind, discountValue) => setDraft({ ...draft, discountKind, discountValue })}
+              />
+            </div>
             <label className="flex items-end gap-3 text-sm text-ink">
               <input
                 type="checkbox"
@@ -411,7 +426,9 @@ function Products({
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="font-medium text-ink">{product.flavor}</p>
-                        <p className="mt-1 text-sm text-tide tabular-nums">{formatPrice(product.price)}</p>
+                        <p className="mt-1 text-sm text-tide">
+                          <PriceTag price={product.price} salePrice={product.salePrice} />
+                        </p>
                         <p className="mt-1 text-xs text-mist">{product.active ? "В продаже" : "Скрыт"}</p>
                       </div>
                     </div>
@@ -426,6 +443,8 @@ function Products({
                             flavor: product.flavor,
                             flavorTypes: product.flavorTypes,
                             price: String(product.price),
+                            discountKind: product.discountKind,
+                            discountValue: product.discountValue ? String(product.discountValue) : "",
                             imageUrl: product.imageUrl,
                             active: product.active,
                           })
@@ -511,6 +530,52 @@ function Orders({ state }: { state: AdminState }) {
   );
 }
 
+function DiscountFields({
+  kind,
+  value,
+  onChange,
+}: {
+  kind: DiscountKind | null;
+  value: string;
+  onChange: (kind: DiscountKind | null, value: string) => void;
+}) {
+  return (
+    <div className="grid gap-2">
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            [null, "Нет"],
+            ["amount", "₸"],
+            ["percent", "%"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={kind === id}
+            className={cn(
+              "inline-flex h-11 min-w-11 items-center justify-center rounded-full border px-4 text-sm",
+              kind === id ? "border-tide bg-tide text-canvas" : "border-line text-ink",
+            )}
+            onClick={() => onChange(id, id ? value : "")}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {kind ? (
+        <input
+          required
+          inputMode="numeric"
+          value={value}
+          onChange={(event) => onChange(kind, event.target.value.replace(/\D/g, ""))}
+          className={fieldClass}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function Settings({
   state,
   setState,
@@ -518,7 +583,8 @@ function Settings({
   state: AdminState;
   setState: (state: AdminState) => void;
 }) {
-  const [phone, setPhone] = useState(state.whatsappPhone);
+  const [kind, setKind] = useState<DiscountKind | null>(state.catalogDiscountKind);
+  const [value, setValue] = useState(state.catalogDiscountValue ? String(state.catalogDiscountValue) : "");
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
@@ -527,7 +593,11 @@ function Settings({
     setError("");
     setSaved(false);
     try {
-      setState(await saveWhatsapp({ data: { phone } }));
+      setState(
+        await saveCatalogDiscount({
+          data: { kind, value: kind ? Number(value) : null },
+        }),
+      );
       setSaved(true);
     } catch (err) {
       setError(messageOf(err));
@@ -536,11 +606,15 @@ function Settings({
 
   return (
     <form className="grid max-w-md gap-4" onSubmit={save}>
-      <p className="text-sm text-mist">Номер, на который откроется WhatsApp при оформлении. Пока пусто — заявка сохранится, а WhatsApp откроется без заранее выбранного чата.</p>
-      <label className="grid gap-2 text-sm text-mist">
-        Номер WhatsApp
-        <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="7XXXXXXXXXX" className={fieldClass} />
-      </label>
+      <p className="text-sm text-mist">Скидка на весь ассортимент</p>
+      <DiscountFields
+        kind={kind}
+        value={value}
+        onChange={(nextKind, nextValue) => {
+          setKind(nextKind);
+          setValue(nextValue);
+        }}
+      />
       {error ? <p className="text-sm text-danger">{error}</p> : null}
       {saved ? <p className="text-sm text-tide">Сохранено</p> : null}
       <Button type="submit">Сохранить</Button>

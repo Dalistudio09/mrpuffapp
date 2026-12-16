@@ -15,9 +15,3 @@ export function formatWhen(iso: string): string {
   if (Number.isNaN(date.getTime())) return iso;
   return dateFormat.format(date);
 }
-
-export function waDigits(phone: string): string {
-  let digits = phone.replace(/\D/g, "");
-  if (digits.length === 11 && digits.startsWith("8")) digits = `7${digits.slice(1)}`;
-  return digits;
-}

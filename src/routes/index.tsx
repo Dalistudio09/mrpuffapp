@@ -33,5 +33,5 @@ function Home() {
 
   if (mode === "check") return null;
   if (mode === "tg") return <MiniApp products={data.products} />;
-  return <Storefront products={data.products} whatsappPhone={data.whatsappPhone} />;
+  return <Storefront products={data.products} />;
 }

@@ -12,12 +12,12 @@ export const Route = createRootRoute({
       {
         name: "description",
         content:
-          "Электронные системы. Каталог и быстрый заказ. 18+. Продажа несовершеннолетним запрещена.",
+          "Электронные системы. Каталог и быстрый заказ. 18+.",
       },
       { name: "theme-color", content: "#ffffff" },
     ],
     links: [
-      { rel: "icon", type: "image/png", href: "/favicon.png" },
+      { rel: "icon", type: "image/png", href: "/favicon.png?v=5" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
@@ -26,7 +26,7 @@ export const Route = createRootRoute({
       },
       { rel: "stylesheet", href: appCss },
       { rel: "manifest", href: "/__grok/manifest.webmanifest" },
-      { rel: "apple-touch-icon", href: "/__grok/icon-180.png" },
+      { rel: "apple-touch-icon", href: "/brand/icon-180.png" },
     ],
     scripts: [{ src: "https://telegram.org/js/telegram-web-app.js" }],
   }),

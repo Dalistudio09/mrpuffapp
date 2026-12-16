@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Minus, Plus, Search, ShoppingBag, X } from "lucide-react";
 import { Button, buttonClass, fieldClass } from "@/components/button";
 import { DeviceArt } from "@/components/device-art";
+import { PriceTag } from "@/components/price-tag";
 import { cn } from "@/lib/cn";
-import { cartCount, cartTotal, useCart, type CartLine } from "@/lib/cart-store";
+import { cartCount, cartListTotal, cartTotal, useCart, type CartLine } from "@/lib/cart-store";
 import { lineKey } from "@/lib/flavors";
 import { formatPrice, formatWhen } from "@/lib/format";
-import { placeTelegramOrder, sendRestock, telegramAdmin, telegramDeleteProduct, telegramSaveProduct, telegramUploadImage, telegramWho } from "@/lib/telegram.functions";
-import { FLAVOR_TAGS, type FlavorTag, type Product } from "@/lib/types";
+import { placeTelegramOrder, sendRestock, telegramAdmin, telegramDeleteProduct, telegramSaveCatalogDiscount, telegramSaveProduct, telegramUploadImage, telegramWho } from "@/lib/telegram.functions";
+import { FLAVOR_TAGS, type DiscountKind, type FlavorTag, type Product } from "@/lib/types";
 
 type TgWebApp = {
   initData: string;
@@ -64,6 +65,7 @@ type LineGroup = {
   brand: string;
   model: string;
   price: number;
+  salePrice: number;
   imageUrl: string | null;
   items: Product[];
 };
@@ -81,6 +83,7 @@ function groupLines(products: Product[]): LineGroup[] {
     brand: items[0]?.brand ?? "",
     model: items[0]?.model ?? "",
     price: items[0]?.price ?? 0,
+    salePrice: items[0]?.salePrice ?? items[0]?.price ?? 0,
     imageUrl: items[0]?.imageUrl ?? null,
     items,
   }));
@@ -142,7 +145,7 @@ export function MiniApp({ products }: { products: Product[] }) {
       <header className="sticky top-0 z-40 border-b border-line bg-white" style={{ paddingTop: topPad }}>
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-5">
           <a href="#catalog" className="flex min-w-0 items-center gap-2 text-ink">
-            <img src="/brand/mark.png" alt="" className="h-10 w-auto shrink-0" />
+            <img src="/brand/mark.png" alt="" className="h-10 w-10 shrink-0 rounded-full object-cover" />
             <span className="truncate font-display text-2xl leading-none">Mr.Puff</span>
           </a>
           <div className="flex items-center gap-2">
@@ -162,7 +165,7 @@ export function MiniApp({ products }: { products: Product[] }) {
       {ready && count > 0 && !cartOpen ? (
         <div className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white p-3">
           <button type="button" className={cn(buttonClass.primary, "w-full")} onClick={() => setCartOpen(true)}>
-            Корзина · {count} · {formatPrice(total)}
+            Корзина · {count} · <PriceTag price={cartListTotal(ready ? items : [])} salePrice={total} />
           </button>
         </div>
       ) : null}
@@ -273,7 +276,9 @@ function LineCard({ line, onOpen }: { line: LineGroup; onOpen: () => void }) {
         </div>
         <p className="mt-2 truncate text-xs font-medium tracking-widest text-mist uppercase">{line.brand}</p>
         <h2 className="mt-1 text-sm font-medium text-ink">{line.model}</h2>
-        <p className="mt-1 text-sm font-medium tabular-nums">{formatPrice(line.price)}</p>
+        <p className="mt-1 text-sm font-medium">
+          <PriceTag price={line.price} salePrice={line.salePrice} />
+        </p>
       </button>
       <Button className="mt-3 h-10 w-full" onClick={onOpen}>Выбрать</Button>
     </article>
@@ -322,7 +327,7 @@ function LinePicker({
                 )}
               >
                 <span>{item.model}</span>
-                <span className="tabular-nums">{formatPrice(item.price)}</span>
+                <PriceTag price={item.price} salePrice={item.salePrice} />
               </button>
             ))}
           </div>
@@ -441,6 +446,9 @@ function CartSheet({
                     <p className="text-xs tracking-widest text-mist uppercase">{line.brand}</p>
                     <p className="text-sm text-ink">{line.model}</p>
                     <p className="font-medium">{line.flavor}</p>
+                    <p className="mt-1 text-sm">
+                      <PriceTag price={(line.listPrice ?? line.price) * line.qty} salePrice={line.price * line.qty} />
+                    </p>
                   </div>
                   <div className="flex items-center gap-2">
                     <button type="button" className="grid size-9 place-items-center rounded-full border border-line" onClick={() => onQty(line.productId, line.qty - 1)}>
@@ -478,15 +486,63 @@ function CartSheet({
           <div className="safe-bottom border-t border-line px-5 py-4">
             <div className="mb-3 flex items-center justify-between text-sm">
               <span className="text-mist">Сумма</span>
-              <span className="text-lg font-medium tabular-nums">{formatPrice(total)}</span>
+              <span className="text-lg font-medium">
+                <PriceTag price={cartListTotal(items)} salePrice={total} />
+              </span>
             </div>
             <button type="submit" form="tg-order" className={cn(buttonClass.primary, "w-full")} disabled={pending || !canOrder}>
               {pending ? "Отправка…" : "Оформить заказ"}
             </button>
-            <p className="mt-2 text-center text-sm text-mist">Оплата только наличными</p>
+            <p className="mt-2 text-center text-sm text-mist">Оплата наличными</p>
           </div>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+function DiscountFields({
+  kind,
+  value,
+  onChange,
+}: {
+  kind: DiscountKind | null;
+  value: string;
+  onChange: (kind: DiscountKind | null, value: string) => void;
+}) {
+  return (
+    <div className="grid gap-2">
+      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            [null, "Нет"],
+            ["amount", "₸"],
+            ["percent", "%"],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={kind === id}
+            className={cn(
+              "inline-flex h-11 min-w-11 items-center justify-center rounded-full border px-4 text-sm",
+              kind === id ? "btn-grad border-transparent text-white" : "border-line bg-white text-ink",
+            )}
+            onClick={() => onChange(id, id ? value : "")}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {kind ? (
+        <input
+          required
+          inputMode="numeric"
+          value={value}
+          onChange={(event) => onChange(kind, event.target.value.replace(/\D/g, ""))}
+          className={fieldClass}
+        />
+      ) : null}
     </div>
   );
 }
@@ -504,14 +560,36 @@ function AdminScreen({ initData, topPad, onClose }: { initData: string; topPad: 
     flavor: string;
     flavorTypes: FlavorTag[];
     price: string;
+    discountKind: DiscountKind | null;
+    discountValue: string;
     imageUrl: string | null;
     active: boolean;
   } | null>(null);
+  const [catalogKind, setCatalogKind] = useState<DiscountKind | null>(null);
+  const [catalogValue, setCatalogValue] = useState("");
   const [tab, setTab] = useState<"products" | "orders" | "notify" | null>(null);
 
   async function reload() {
     const next = await telegramAdmin({ data: { initData } });
     setData(next);
+    setCatalogKind(next.catalogDiscountKind);
+    setCatalogValue(next.catalogDiscountValue ? String(next.catalogDiscountValue) : "");
+  }
+
+  async function saveCatalog(event: FormEvent) {
+    event.preventDefault();
+    setPending(true);
+    setError("");
+    try {
+      await telegramSaveCatalogDiscount({
+        data: { initData, kind: catalogKind, value: catalogKind ? Number(catalogValue) : null },
+      });
+      await reload();
+    } catch (err) {
+      setError(messageOf(err));
+    } finally {
+      setPending(false);
+    }
   }
 
   useEffect(() => {
@@ -552,6 +630,8 @@ function AdminScreen({ initData, topPad, onClose }: { initData: string; topPad: 
           flavor: draft.flavor,
           flavorTypes: draft.flavorTypes,
           price: Number(draft.price),
+          discountKind: draft.discountKind,
+          discountValue: draft.discountKind ? Number(draft.discountValue) : null,
           imageUrl: draft.imageUrl,
           active: draft.active,
         },
@@ -595,7 +675,7 @@ function AdminScreen({ initData, topPad, onClose }: { initData: string; topPad: 
   }
 
   function blank() {
-    setDraft({ id: null, brand: "", model: "", flavor: "", flavorTypes: [], price: "", imageUrl: null, active: true });
+    setDraft({ id: null, brand: "", model: "", flavor: "", flavorTypes: [], price: "", discountKind: null, discountValue: "", imageUrl: null, active: true });
   }
 
   function edit(product: Product) {
@@ -606,6 +686,8 @@ function AdminScreen({ initData, topPad, onClose }: { initData: string; topPad: 
       flavor: product.flavor,
       flavorTypes: product.flavorTypes,
       price: String(product.price),
+      discountKind: product.discountKind,
+      discountValue: product.discountValue ? String(product.discountValue) : "",
       imageUrl: product.imageUrl,
       active: product.active,
     });
@@ -670,11 +752,23 @@ function AdminScreen({ initData, topPad, onClose }: { initData: string; topPad: 
           ) : null}
           {tab === "products" && !draft ? (
             <div className="grid gap-3">
+              <form className="grid gap-3 rounded-lg border border-line p-3" onSubmit={saveCatalog}>
+                <p className="text-sm text-mist">Скидка на весь ассортимент</p>
+                <DiscountFields
+                  kind={catalogKind}
+                  value={catalogValue}
+                  onChange={(kind, next) => {
+                    setCatalogKind(kind);
+                    setCatalogValue(next);
+                  }}
+                />
+                <Button type="submit" disabled={pending}>Сохранить</Button>
+              </form>
               <Button onClick={blank}>Добавить товар</Button>
               {data?.products.map((product) => (
                 <article key={product.id} className="rounded-lg border border-line p-3 text-sm">
                   <p className="font-medium">{product.brand} {product.model}</p>
-                  <p className="text-mist">{product.flavor} · {formatPrice(product.price)}{product.active ? "" : " · скрыт"}</p>
+                  <p className="text-mist">{product.flavor} · <PriceTag price={product.price} salePrice={product.salePrice} />{product.active ? "" : " · скрыт"}</p>
                   <div className="mt-2 flex gap-2">
                     <Button variant="ghost" className="h-10" onClick={() => edit(product)}>Править</Button>
                     <Button variant="danger" className="h-10" onClick={() => void removeProduct(product.id)}>Удалить</Button>
@@ -708,6 +802,14 @@ function AdminScreen({ initData, topPad, onClose }: { initData: string; topPad: 
                   className={fieldClass}
                 />
               </label>
+              <div className="grid gap-2 text-sm text-mist">
+                Скидка
+                <DiscountFields
+                  kind={draft.discountKind}
+                  value={draft.discountValue}
+                  onChange={(discountKind, discountValue) => setDraft({ ...draft, discountKind, discountValue })}
+                />
+              </div>
               <label className="flex min-h-11 items-center gap-3 text-sm text-ink">
                 <input
                   type="checkbox"
