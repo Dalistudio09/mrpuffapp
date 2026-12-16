@@ -60,23 +60,29 @@ function commandOf(update: Record<string, unknown> | null): string {
 }
 
 async function loadWelcome(site: string): Promise<Blob | null> {
+  const remote = ["/brand/logo.png", "/brand/welcome.jpg"];
   if (site) {
-    try {
-      const response = await fetch(`${site}/brand/welcome.jpg`);
-      if (response.ok) return await response.blob();
-    } catch {
-      /* try local files */
+    for (const path of remote) {
+      try {
+        const response = await fetch(`${site}${path}`);
+        if (response.ok) return await response.blob();
+      } catch {
+        /* try the next asset */
+      }
     }
   }
   const candidates = [
-    "public/brand/welcome.jpg",
-    "/var/task/public/brand/welcome.jpg",
-    "/var/task/.vercel/output/static/brand/welcome.jpg",
-  ];
-  for (const path of candidates) {
+    ["public/brand/logo.png", "image/png"],
+    ["/var/task/public/brand/logo.png", "image/png"],
+    ["/var/task/.vercel/output/static/brand/logo.png", "image/png"],
+    ["public/brand/welcome.jpg", "image/jpeg"],
+    ["/var/task/public/brand/welcome.jpg", "image/jpeg"],
+    ["/var/task/.vercel/output/static/brand/welcome.jpg", "image/jpeg"],
+  ] as const;
+  for (const [path, type] of candidates) {
     try {
       const bytes = await readFile(path);
-      return new Blob([bytes], { type: "image/jpeg" });
+      return new Blob([bytes], { type });
     } catch {
       /* try next */
     }
@@ -114,7 +120,8 @@ export default defineHandler(async (event) => {
   try {
     const photo = await loadWelcome(origin(event) || "https://mrpuffapp.vercel.app");
     if (photo) {
-      await sendTelegramPhotoFile(chatId, photo, "welcome.jpg", WELCOME, markup);
+      const filename = photo.type.includes("jpeg") ? "welcome.jpg" : "logo.png";
+      await sendTelegramPhotoFile(chatId, photo, filename, WELCOME, markup);
       await logWebhook({ step: "sent-photo", updateId, chatId });
       return { ok: true };
     }

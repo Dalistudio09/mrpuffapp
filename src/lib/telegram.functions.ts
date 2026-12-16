@@ -1,8 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getSql } from "@/lib/db";
+import { parseDiscount, requireDiscount, saleUnitPrice, type DiscountKind } from "@/lib/discount";
+import { readCatalogDiscount, writeCatalogDiscount } from "@/lib/discounts.server";
 import { inferFlavorTags, isFlavorTag } from "@/lib/flavors";
 import { buildOrderMessage } from "@/lib/order-text";
-import { isTelegramAdmin, sendTelegram, shopButton, verifyInitData } from "@/lib/telegram";
+import { isTelegramAdmin, notifyAdmins, sendTelegram, shopButton, verifyInitData } from "@/lib/telegram";
 import type { FlavorTag, OrderItem, Product, ShopOrder } from "@/lib/types";
 
 type ProductRow = {
@@ -12,6 +14,8 @@ type ProductRow = {
   flavor: string;
   flavor_types: string;
   price: number;
+  discount_kind: string | null;
+  discount_value: number | null;
   image_url: string | null;
   active: boolean;
 };
@@ -75,14 +79,22 @@ async function uploadToCloudinary(file: File): Promise<string> {
   return json.secure_url;
 }
 
-function mapProduct(row: ProductRow): Product {
+function mapProduct(
+  row: ProductRow,
+  catalog: { kind: DiscountKind | null; value: number | null },
+): Product {
+  const discount = parseDiscount(row.discount_kind, row.discount_value);
+  const price = Number(row.price);
   return {
     id: Number(row.id),
     brand: row.brand,
     model: row.model,
     flavor: row.flavor,
     flavorTypes: row.flavor_types.split(",").filter(Boolean) as Product["flavorTypes"],
-    price: Number(row.price),
+    price,
+    salePrice: saleUnitPrice(price, discount.kind, discount.value, catalog.kind, catalog.value),
+    discountKind: discount.kind,
+    discountValue: discount.value,
     imageUrl: row.image_url,
     active: Boolean(row.active),
   };
@@ -148,8 +160,9 @@ export const placeTelegramOrder = createServerFn({ method: "POST" })
     const sql = await getSql();
     const ids = [...new Set(data.items.map((item) => item.productId))];
     const placeholders = ids.map((_, index) => `$${index + 1}`).join(", ");
+    const catalog = await readCatalogDiscount();
     const rows = await sql.query<ProductRow>(
-      `select id, brand, model, flavor, flavor_types, price, image_url, active
+      `select id, brand, model, flavor, flavor_types, price, discount_kind, discount_value, image_url, active
        from products where id in (${placeholders})`,
       ids,
     );
@@ -158,12 +171,13 @@ export const placeTelegramOrder = createServerFn({ method: "POST" })
     for (const item of data.items) {
       const row = byId.get(item.productId);
       if (!row || !row.active) fail("Некоторые позиции недоступны. Обновите каталог.");
+      const discount = parseDiscount(row.discount_kind, row.discount_value);
       items.push({
         productId: Number(row.id),
         brand: row.brand,
         model: row.model,
         flavor: row.flavor,
-        price: Number(row.price),
+        price: saleUnitPrice(Number(row.price), discount.kind, discount.value, catalog.kind, catalog.value),
         qty: item.qty,
       });
     }
@@ -205,16 +219,8 @@ export const placeTelegramOrder = createServerFn({ method: "POST" })
       }),
       user.username ? `Telegram: @${user.username}` : `Telegram id: ${user.id}`,
     ].join("\n");
-    const admins = [743736933, 6269955180];
-    const errors: string[] = [];
-    for (const adminId of admins) {
-      try {
-        await sendTelegram(adminId, message);
-      } catch (err) {
-        errors.push(err instanceof Error ? err.message : "не отправилось");
-      }
-    }
-    return { id, total, notified: errors.length < admins.length, notifyError: errors[0] ?? null };
+    const notice = await notifyAdmins(message);
+    return { id, total, notified: notice.notified, notifyError: notice.notifyError };
   });
 
 export const telegramWho = createServerFn({ method: "POST" })
@@ -243,13 +249,14 @@ export const telegramAdmin = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     await requireAdminUser(data.initData);
     const sql = await getSql();
+    const catalog = await readCatalogDiscount();
     const products = (
       await sql<ProductRow>`
-        select id, brand, model, flavor, flavor_types, price, image_url, active
+        select id, brand, model, flavor, flavor_types, price, discount_kind, discount_value, image_url, active
         from products
         order by sort_order, id
       `
-    ).map(mapProduct);
+    ).map((row) => mapProduct(row, catalog));
     const rows = await sql<{
       id: number;
       customer_name: string;
@@ -277,7 +284,13 @@ export const telegramAdmin = createServerFn({ method: "POST" })
       source: row.source || "web",
     }));
     const audience = await sql<{ count: number }>`select count(*)::int as count from telegram_customers`;
-    return { products, orders, audience: Number(audience[0]?.count ?? 0) };
+    return {
+      products,
+      orders,
+      audience: Number(audience[0]?.count ?? 0),
+      catalogDiscountKind: catalog.kind,
+      catalogDiscountValue: catalog.value,
+    };
   });
 
 export const sendRestock = createServerFn({ method: "POST" })
@@ -317,6 +330,8 @@ type ProductIn = {
   flavor?: string;
   flavorTypes?: string[];
   price?: number;
+  discountKind?: DiscountKind | null;
+  discountValue?: number | null;
   imageUrl?: string | null;
   active?: boolean;
 };
@@ -329,6 +344,12 @@ export const telegramSaveProduct = createServerFn({ method: "POST" })
     const flavor = cleanText(data.flavor, "вкус", 1, 80);
     const tags = picked.length ? picked : inferFlavorTags(flavor).filter(isFlavorTag);
     if (tags.length === 0) fail("Выберите тип вкуса");
+    let discount: { kind: DiscountKind | null; value: number | null };
+    try {
+      discount = requireDiscount(data.discountKind, data.discountValue);
+    } catch (err) {
+      fail(err instanceof Error ? err.message : "Укажите размер скидки");
+    }
     return {
       initData: typeof data.initData === "string" ? data.initData : "",
       id,
@@ -337,6 +358,8 @@ export const telegramSaveProduct = createServerFn({ method: "POST" })
       flavor,
       flavorTypes: tags as FlavorTag[],
       price: cleanPrice(data.price),
+      discountKind: discount.kind,
+      discountValue: discount.value,
       imageUrl: cleanImageUrl(data.imageUrl),
       active: data.active !== false,
     };
@@ -348,16 +371,38 @@ export const telegramSaveProduct = createServerFn({ method: "POST" })
     try {
       if (data.id == null) {
         await sql.query(
-          `insert into products (brand, model, flavor, flavor_types, price, image_url, active, sort_order)
-           values ($1, $2, $3, $4, $5, $6, $7, (select coalesce(max(sort_order), 0) + 1 from products))`,
-          [data.brand, data.model, data.flavor, types, data.price, data.imageUrl, data.active],
+          `insert into products (brand, model, flavor, flavor_types, price, image_url, active, sort_order, discount_kind, discount_value)
+           values ($1, $2, $3, $4, $5, $6, $7, (select coalesce(max(sort_order), 0) + 1 from products), $8, $9)`,
+          [
+            data.brand,
+            data.model,
+            data.flavor,
+            types,
+            data.price,
+            data.imageUrl,
+            data.active,
+            data.discountKind,
+            data.discountValue,
+          ],
         );
       } else {
         const rows = await sql.query<{ id: number }>(
           `update products
-           set brand = $1, model = $2, flavor = $3, flavor_types = $4, price = $5, image_url = $6, active = $7
-           where id = $8 returning id`,
-          [data.brand, data.model, data.flavor, types, data.price, data.imageUrl, data.active, data.id],
+           set brand = $1, model = $2, flavor = $3, flavor_types = $4, price = $5, image_url = $6, active = $7,
+               discount_kind = $8, discount_value = $9
+           where id = $10 returning id`,
+          [
+            data.brand,
+            data.model,
+            data.flavor,
+            types,
+            data.price,
+            data.imageUrl,
+            data.active,
+            data.discountKind,
+            data.discountValue,
+            data.id,
+          ],
         );
         if (!rows[0]) fail("Товар не найден");
       }
@@ -366,6 +411,26 @@ export const telegramSaveProduct = createServerFn({ method: "POST" })
       if (error.code === "23505" || /unique/i.test(error.message ?? "")) fail("Такая позиция уже есть");
       throw err;
     }
+    return { ok: true };
+  });
+
+export const telegramSaveCatalogDiscount = createServerFn({ method: "POST" })
+  .validator((data: { initData?: string; kind?: DiscountKind | null; value?: number | null }) => {
+    let discount: { kind: DiscountKind | null; value: number | null };
+    try {
+      discount = requireDiscount(data?.kind, data?.value);
+    } catch (err) {
+      fail(err instanceof Error ? err.message : "Укажите размер скидки");
+    }
+    return {
+      initData: typeof data?.initData === "string" ? data.initData : "",
+      kind: discount.kind,
+      value: discount.value,
+    };
+  })
+  .handler(async ({ data }) => {
+    await requireAdminUser(data.initData);
+    await writeCatalogDiscount(data.kind, data.value);
     return { ok: true };
   });
 

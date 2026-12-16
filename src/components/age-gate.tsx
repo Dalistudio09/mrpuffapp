@@ -14,7 +14,7 @@ export function AgeGate({
   return (
     <main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center bg-white px-6 py-16">
       <img
-        src="/brand/logo.png?v=4"
+        src="/brand/logo.png?v=5"
         alt="Mr.Puff"
         className="h-auto w-auto max-w-[200px] object-contain"
       />
@@ -24,7 +24,6 @@ export function AgeGate({
       {declined ? (
         <div className="mt-12">
           <p className="text-2xl text-ink">Доступ закрыт.</p>
-          <p className="mt-3 text-mist">Продажа несовершеннолетним запрещена.</p>
           <Button variant="ghost" className="mt-8" onClick={onBack}>
             Назад
           </Button>
@@ -32,7 +31,6 @@ export function AgeGate({
       ) : (
         <div className="mt-12">
           <p className="text-2xl text-ink">Вам уже исполнилось 18 лет?</p>
-          <p className="mt-3 text-sm text-mist">Продажа несовершеннолетним запрещена.</p>
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
             <Button onClick={onYes}>Да, мне есть 18</Button>
             <Button variant="ghost" onClick={onNo}>

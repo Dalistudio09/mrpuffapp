@@ -8,6 +8,7 @@ export type CartLine = {
   model: string;
   flavor: string;
   price: number;
+  listPrice: number;
   imageUrl: string | null;
   qty: number;
 };
@@ -36,7 +37,8 @@ export const useCart = create<CartState>()(
                 brand: product.brand,
                 model: product.model,
                 flavor: product.flavor,
-                price: product.price,
+                price: product.salePrice ?? product.price,
+                listPrice: product.price,
                 imageUrl: product.imageUrl,
                 qty: 1,
               },
@@ -49,7 +51,8 @@ export const useCart = create<CartState>()(
         if (!current) return;
         next[index] = {
           ...current,
-          price: product.price,
+          price: product.salePrice ?? product.price,
+          listPrice: product.price,
           brand: product.brand,
           model: product.model,
           flavor: product.flavor,
@@ -82,7 +85,8 @@ export const useCart = create<CartState>()(
               brand: product.brand,
               model: product.model,
               flavor: product.flavor,
-              price: product.price,
+              price: product.salePrice ?? product.price,
+              listPrice: product.price,
               imageUrl: product.imageUrl,
             },
           ];
@@ -96,6 +100,7 @@ export const useCart = create<CartState>()(
               old.productId === line.productId &&
               old.qty === line.qty &&
               old.price === line.price &&
+              (old.listPrice ?? old.price) === line.listPrice &&
               old.flavor === line.flavor &&
               old.imageUrl === line.imageUrl
             );
@@ -113,4 +118,8 @@ export function cartCount(items: CartLine[]): number {
 
 export function cartTotal(items: CartLine[]): number {
   return items.reduce((sum, line) => sum + line.price * line.qty, 0);
+}
+
+export function cartListTotal(items: CartLine[]): number {
+  return items.reduce((sum, line) => sum + (line.listPrice ?? line.price) * line.qty, 0);
 }
